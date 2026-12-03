@@ -1,5 +1,5 @@
 import "server-only";
-import { Prisma } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 import { createHash } from "node:crypto";
 import { prisma } from "@/lib/db";
 import { ApiError } from "@/lib/api";
@@ -16,8 +16,8 @@ function storedClasses(payload: unknown): SchoolClass[] | null {
     return null;
   }
 }
-export async function readSchoolSync(ownerId: string) {
-  const row = await prisma.schoolTimetable.findUnique({ where: { ownerId } });
+export async function readSchoolSync(ownerId: string, db: PrismaClient = prisma) {
+  const row = await db.schoolTimetable.findUnique({ where: { ownerId } });
   const classes = row ? storedClasses(row.payload) : null;
   return {
     // Keep the stored version even for a stale snapshot so the next sync can replace it.
@@ -27,7 +27,12 @@ export async function readSchoolSync(ownerId: string) {
     count: classes?.length ?? 0,
   };
 }
-export async function saveSchoolSync(ownerId: string, input: unknown, expectedVersion: number) {
+export async function saveSchoolSync(
+  ownerId: string,
+  input: unknown,
+  expectedVersion: number,
+  db: PrismaClient = prisma,
+) {
   const payload = snapshotSchema.parse(input);
   try {
     normalizeSnapshot(payload);
@@ -38,7 +43,7 @@ export async function saveSchoolSync(ownerId: string, input: unknown, expectedVe
     );
   }
   try {
-    return await prisma.$transaction(async (tx) => {
+    return await db.$transaction(async (tx) => {
       if (expectedVersion === 0) {
         await tx.schoolTimetable.create({ data: { ownerId, payload } });
       } else {
@@ -69,8 +74,11 @@ export async function saveSchoolSync(ownerId: string, input: unknown, expectedVe
     throw e;
   }
 }
-export async function listSchoolCourses(ownerId: string): Promise<Course[]> {
-  const row = await prisma.schoolTimetable.findUnique({ where: { ownerId } });
+export async function listSchoolCourses(
+  ownerId: string,
+  db: PrismaClient = prisma,
+): Promise<Course[]> {
+  const row = await db.schoolTimetable.findUnique({ where: { ownerId } });
   const classes = row ? storedClasses(row.payload) : null;
   if (!classes) return [];
   return classes.map((a) => ({
