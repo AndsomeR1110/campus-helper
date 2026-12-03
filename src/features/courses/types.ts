@@ -51,6 +51,8 @@ export interface Course {
   /** Last teaching week the course runs in, 1-based. */
   lastWeek: number;
   weekParity: WeekParity;
+  /** Enabled reminder offset in minutes, or null when reminders are off. */
+  reminderOffsetMinutes?: number | null;
 }
 
 /**

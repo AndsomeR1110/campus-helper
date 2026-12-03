@@ -47,7 +47,9 @@ function toDraft(course?: Course): CourseDraft {
     firstWeek: course?.firstWeek ?? 1,
     lastWeek: course?.lastWeek ?? 16,
     weekParity: course?.weekParity ?? "ALL",
-    reminderOffsetMinutes: DEFAULT_REMINDER_OFFSET_MINUTES,
+    reminderOffsetMinutes: course
+      ? (course.reminderOffsetMinutes ?? null)
+      : DEFAULT_REMINDER_OFFSET_MINUTES,
   };
 }
 

@@ -86,7 +86,7 @@ export async function loadWeekView(ownerId: string, week: number): Promise<WeekV
   const { from, to } = weekRange(weekNumber);
   const days = groupEventsByDay(events).map((day) => ({
     date: day.date,
-    weekday: WEEKDAY_BY_INDEX[(new Date(`${day.date}T00:00:00+08:00`).getUTCDay() + 6) % 7]!,
+    weekday: WEEKDAY_BY_INDEX[(new Date(`${day.date}T00:00:00Z`).getUTCDay() + 6) % 7]!,
     events: day.events,
   }));
 
