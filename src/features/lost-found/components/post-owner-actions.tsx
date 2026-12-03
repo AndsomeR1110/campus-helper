@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Archive, CircleCheck } from "lucide-react";
-import { Button, ConfirmDialog, cardStyles, toast } from "@/components/ui";
+import { Button, ConfirmDialog, cardStyles, toast, useOffline } from "@/components/ui";
 
 import type { LostFoundPost } from "../types";
 
@@ -21,6 +21,7 @@ export function PostOwnerActions({
 }) {
   const t = useTranslations();
   const router = useRouter();
+  const offline = useOffline();
   const [next, setNext] = useState<Next | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -45,7 +46,7 @@ export function PostOwnerActions({
     }
   }
 
-  if (status === "RESOLVED" || status === "CLOSED") return null;
+  if (status === "RESOLVED" || status === "CLOSED" || status === "HIDDEN") return null;
 
   return (
     <section
@@ -63,15 +64,21 @@ export function PostOwnerActions({
         </p>
       </div>
       <div className="grid gap-2 sm:grid-cols-2">
-        <Button onClick={() => setNext("RESOLVED")} loading={pending}>
+        <Button onClick={() => setNext("RESOLVED")} loading={pending} disabled={offline}>
           <CircleCheck />
           {t("Mark as resolved")}
         </Button>
-        <Button variant="secondary" onClick={() => setNext("CLOSED")} loading={pending}>
+        <Button
+          variant="secondary"
+          onClick={() => setNext("CLOSED")}
+          loading={pending}
+          disabled={offline}
+        >
           <Archive />
           {t("Close this post")}
         </Button>
       </div>
+      {offline ? <p className="text-body-sm text-text-muted">{t("Unavailable offline.")}</p> : null}
 
       <ConfirmDialog
         open={next !== null}

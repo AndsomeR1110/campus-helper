@@ -1,7 +1,7 @@
 import "server-only";
 
 export { getLostFoundRuntime } from "./container";
-export { createLostFoundHandlers } from "./handlers";
+export { createLostFoundHandlers, lostFoundErrorResponse } from "./handlers";
 export { createMemoryRepository } from "./memory-repository";
 export { createPrismaLostFoundRepository } from "./prisma-repository";
 export type { ClaimPatch, LostFoundRepository, PostPatch } from "./repository";

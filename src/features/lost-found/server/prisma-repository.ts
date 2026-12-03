@@ -54,6 +54,11 @@ export function createPrismaLostFoundRepository(client: Client): LostFoundReposi
       return row ? toPost(row) : null;
     },
 
+    async getPostByImageUrl(imageUrl) {
+      const row = await client.lostFoundPost.findFirst({ where: { imageUrl }, ...postShape });
+      return row ? toPost(row) : null;
+    },
+
     async createPost(post) {
       const row = await client.lostFoundPost.create({
         data: {
@@ -130,13 +135,24 @@ export function createPrismaLostFoundRepository(client: Client): LostFoundReposi
       return toClaim(row);
     },
 
-    async updateClaim(id, patch: ClaimPatch) {
-      const row = await client.lostFoundClaim.update({
-        where: { id },
-        data: { status: patch.status, decidedAt: new Date(patch.decidedAt) },
-        ...claimShape,
-      });
-      return toClaim(row);
+    async updateClaim(id, patch: ClaimPatch, options) {
+      try {
+        const row = await client.lostFoundClaim.update({
+          where: { id, ...(options?.pendingOnly && { status: "PENDING" }) },
+          data: { status: patch.status, decidedAt: new Date(patch.decidedAt) },
+          ...claimShape,
+        });
+        return toClaim(row);
+      } catch (error) {
+        if (
+          options?.pendingOnly &&
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2025"
+        ) {
+          throw new LostFoundError("CONFLICT", "This claim has already been decided.");
+        }
+        throw error;
+      }
     },
 
     async countPendingClaims(postId) {

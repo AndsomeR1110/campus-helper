@@ -54,6 +54,13 @@ export function createMemoryRepository(seed: { posts: LostFoundPost[] }): LostFo
       return post ? clonePost(post) : null;
     },
 
+    async getPostByImageUrl(imageUrl) {
+      for (const post of posts.values()) {
+        if (post.image?.url === imageUrl) return clonePost(post);
+      }
+      return null;
+    },
+
     async createPost(post) {
       if (posts.has(post.id)) throw new LostFoundError("CONFLICT", "Post id already exists.");
       posts.set(post.id, clonePost(post));
@@ -85,9 +92,12 @@ export function createMemoryRepository(seed: { posts: LostFoundPost[] }): LostFo
       return cloneClaim(claim);
     },
 
-    async updateClaim(id, patch: ClaimPatch) {
+    async updateClaim(id, patch: ClaimPatch, options) {
       const current = claims.get(id);
       if (!current) throw new LostFoundError("NOT_FOUND", "Claim not found.");
+      if (options?.pendingOnly && current.status !== "PENDING") {
+        throw new LostFoundError("CONFLICT", "This claim has already been decided.");
+      }
       const next: LostFoundClaim = { ...current, ...patch };
       claims.set(id, next);
       return cloneClaim(next);
@@ -111,7 +121,21 @@ export function createMemoryRepository(seed: { posts: LostFoundPost[] }): LostFo
     },
 
     async transaction(work) {
-      return work(repository);
+      const postsSnapshot = new Map(
+        [...posts.entries()].map(([id, post]) => [id, clonePost(post)]),
+      );
+      const claimsSnapshot = new Map(
+        [...claims.entries()].map(([id, claim]) => [id, cloneClaim(claim)]),
+      );
+      try {
+        return await work(repository);
+      } catch (error) {
+        posts.clear();
+        for (const [id, post] of postsSnapshot) posts.set(id, post);
+        claims.clear();
+        for (const [id, claim] of claimsSnapshot) claims.set(id, claim);
+        throw error;
+      }
     },
   };
 
