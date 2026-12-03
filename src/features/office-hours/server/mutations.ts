@@ -88,6 +88,18 @@ export async function cancelBooking(
   db: PrismaClient = prisma,
 ) {
   return db.$transaction(async (tx) => {
+    const existing = await tx.officeBooking.findUnique({
+      where: { id: input.bookingId },
+      select: { id: true, studentId: true, slotId: true },
+    });
+
+    if (!existing || existing.studentId !== input.studentId) {
+      // 不泄露别人的预约是否存在：非本人一律按「找不到」处理
+      throw new ApiError("BOOKING_NOT_FOUND", "Booking not found.");
+    }
+
+    await lockSlot(tx, existing.slotId);
+
     const booking = await tx.officeBooking.findUnique({
       where: { id: input.bookingId },
       select: {
@@ -97,10 +109,7 @@ export async function cancelBooking(
         slot: { select: { startsAt: true } },
       },
     });
-
-    if (!booking) throw new ApiError("BOOKING_NOT_FOUND", "Booking not found.");
-    // 不泄露别人的预约是否存在：非本人一律按「找不到」处理
-    if (booking.studentId !== input.studentId) {
+    if (!booking || booking.studentId !== input.studentId) {
       throw new ApiError("BOOKING_NOT_FOUND", "Booking not found.");
     }
 
@@ -113,11 +122,18 @@ export async function cancelBooking(
       );
     }
 
-    return tx.officeBooking.update({
-      where: { id: booking.id },
-      data: { status: "CANCELLED", cancelledAt: new Date() },
-      select: { id: true, status: true, cancelledAt: true },
-    });
+    try {
+      return await tx.officeBooking.update({
+        where: { id: booking.id, status: "CONFIRMED" },
+        data: { status: "CANCELLED", cancelledAt: new Date() },
+        select: { id: true, status: true, cancelledAt: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025") {
+        throw new ApiError("BOOKING_NOT_CANCELLABLE", "Only confirmed bookings can be cancelled.");
+      }
+      throw error;
+    }
   });
 }
 
@@ -198,12 +214,25 @@ export async function updateSlotStatus(
     }
 
     if (input.status === "OPEN") {
-      const reopened = await tx.officeSlot.update({
-        where: { id: slot.id },
-        data: { status: "OPEN" },
-        select: { id: true, status: true },
-      });
-      return { ...reopened, cancelledBookings: 0 };
+      if (slot.startsAt.getTime() <= Date.now()) {
+        throw new ApiError("SLOT_ALREADY_STARTED", "Past slots cannot be reopened.");
+      }
+      try {
+        const reopened = await tx.officeSlot.update({
+          where: { id: slot.id },
+          data: { status: "OPEN" },
+          select: { id: true, status: true },
+        });
+        return { ...reopened, cancelledBookings: 0 };
+      } catch (error) {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+          throw new ApiError(
+            "SLOT_ALREADY_BOOKED",
+            "You already have an open slot starting at this time.",
+          );
+        }
+        throw error;
+      }
     }
 
     // ---- 撤销：时段 + 已有预约 + 通知必须在同一个事务里（OH-AC-07）
