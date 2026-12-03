@@ -103,7 +103,10 @@ export async function findCoursesWithReminder(): Promise<
   );
 }
 
-/** Inserts only the notifications that do not exist yet (dedupeKey is unique). */
+/**
+ * Inserts only the notifications that do not exist yet (`dedupeKey` is unique)
+ * and returns the `userId` for each newly created row.
+ */
 export async function insertReminders(
   rows: Array<{
     userId: string;
@@ -112,15 +115,16 @@ export async function insertReminders(
     href: string;
     dedupeKey: string;
   }>,
-): Promise<number> {
+): Promise<string[]> {
   if (rows.length === 0) {
-    return 0;
+    return [];
   }
 
-  const result = await prisma.notification.createMany({
+  const inserted = await prisma.notification.createManyAndReturn({
     data: rows.map((row) => ({ ...row, type: "CLASS_REMINDER" as const })),
     skipDuplicates: true,
+    select: { userId: true },
   });
 
-  return result.count;
+  return inserted.map((row) => row.userId);
 }

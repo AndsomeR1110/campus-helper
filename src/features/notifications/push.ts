@@ -11,6 +11,76 @@
  */
 
 import { createPrivateKey, sign } from "node:crypto";
+import { isIP } from "node:net";
+
+const MAX_PUSH_ENDPOINT_LENGTH = 2000;
+const PUSH_TIMEOUT_MS = 10_000;
+const BLOCKED_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".internal",
+  ".localdomain",
+  ".lan",
+  ".home.arpa",
+  ".arpa",
+  ".corp",
+  ".intranet",
+  ".invalid",
+];
+
+export type PushEndpointValidation = { ok: true; url: URL } | { ok: false; reason: string };
+
+/**
+ * Validates that a Web Push endpoint is a public HTTPS URL (prevents SSRF to
+ * loopback, link-local metadata, private networks, or internal Docker hosts).
+ */
+export function validatePushEndpoint(endpoint: string): PushEndpointValidation {
+  if (!endpoint || endpoint.length > MAX_PUSH_ENDPOINT_LENGTH) {
+    return { ok: false, reason: "Push endpoint is missing or too long." };
+  }
+  if (/[\s\u0000-\u001f]/.test(endpoint)) {
+    return { ok: false, reason: "Push endpoint contains invalid characters." };
+  }
+
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    return { ok: false, reason: "Push endpoint must be a valid URL." };
+  }
+
+  if (url.protocol !== "https:") {
+    return { ok: false, reason: "Push endpoint must use HTTPS." };
+  }
+  if (url.username || url.password) {
+    return { ok: false, reason: "Push endpoint must not include credentials." };
+  }
+  if (url.port !== "" && url.port !== "443") {
+    return { ok: false, reason: "Push endpoint must use the standard HTTPS port." };
+  }
+
+  const rawHost = url.hostname.toLowerCase();
+  const host = rawHost.replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+
+  if (!host) {
+    return { ok: false, reason: "Push endpoint host is missing." };
+  }
+  if (rawHost.startsWith("[") || host.includes(":") || isIP(host) !== 0) {
+    return { ok: false, reason: "Push endpoint must use a public domain name, not an IP address." };
+  }
+  if (!host.includes(".") || host === "localhost") {
+    return { ok: false, reason: "Push endpoint host must be a public domain name." };
+  }
+  if (BLOCKED_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+    return { ok: false, reason: "Push endpoint host is not publicly routable." };
+  }
+
+  return { ok: true, url };
+}
+
+export function isValidPushEndpoint(endpoint: string): boolean {
+  return validatePushEndpoint(endpoint).ok;
+}
 
 export interface VapidKeys {
   /** Public key, base64url, 65 bytes uncompressed. */
@@ -98,10 +168,18 @@ export async function sendPush(
   keys: VapidKeys,
   now: Date,
 ): Promise<PushResult> {
-  const jwt = buildVapidJwt(target.endpoint, keys, now);
+  const validation = validatePushEndpoint(target.endpoint);
+  if (!validation.ok) {
+    throw new Error(`Refusing disallowed push endpoint: ${validation.reason}`);
+  }
 
-  const response = await fetch(target.endpoint, {
+  const endpoint = validation.url.toString();
+  const jwt = buildVapidJwt(endpoint, keys, now);
+
+  const response = await fetch(endpoint, {
     method: "POST",
+    redirect: "error",
+    signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
     headers: {
       TTL: "300",
       Authorization: `vapid t=${jwt}, k=${keys.publicKey}`,

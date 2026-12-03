@@ -1,7 +1,14 @@
 import "server-only";
 
+import { ApiError } from "@/lib/api";
 import { prisma } from "@/lib/db";
-import { isExpiredSubscription, readVapidKeys, sendPush, type PushResult } from "../push";
+import {
+  isExpiredSubscription,
+  readVapidKeys,
+  sendPush,
+  validatePushEndpoint,
+  type PushResult,
+} from "../push";
 
 export interface SubscriptionInput {
   endpoint: string;
@@ -9,13 +16,55 @@ export interface SubscriptionInput {
   auth: string;
 }
 
-/** Registers or refreshes one browser subscription. */
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    (error as { code?: unknown }).code === "P2002"
+  );
+}
+
+/**
+ * Registers or refreshes one browser subscription for the signed-in user.
+ * Refuses to reassign an existing endpoint owned by a different user.
+ */
 export async function saveSubscription(userId: string, input: SubscriptionInput): Promise<void> {
-  await prisma.pushSubscription.upsert({
-    where: { endpoint: input.endpoint },
-    create: { userId, endpoint: input.endpoint, p256dh: input.p256dh, auth: input.auth },
-    update: { userId, p256dh: input.p256dh, auth: input.auth, lastSeenAt: new Date() },
+  const check = validatePushEndpoint(input.endpoint);
+  if (!check.ok) {
+    throw new ApiError("VALIDATION_ERROR", check.reason, { endpoint: check.reason });
+  }
+
+  const updated = await prisma.pushSubscription.updateMany({
+    where: { endpoint: input.endpoint, userId },
+    data: { p256dh: input.p256dh, auth: input.auth, lastSeenAt: new Date() },
   });
+  if (updated.count > 0) {
+    return;
+  }
+
+  try {
+    await prisma.pushSubscription.create({
+      data: { userId, endpoint: input.endpoint, p256dh: input.p256dh, auth: input.auth },
+    });
+  } catch (error) {
+    if (!isUniqueConstraintError(error)) {
+      throw error;
+    }
+
+    const retried = await prisma.pushSubscription.updateMany({
+      where: { endpoint: input.endpoint, userId },
+      data: { p256dh: input.p256dh, auth: input.auth, lastSeenAt: new Date() },
+    });
+    if (retried.count > 0) {
+      return;
+    }
+
+    throw new ApiError(
+      "CONFLICT",
+      "This push subscription is already registered to another account.",
+    );
+  }
 }
 
 /** Removes a subscription; scoped to the owner so one user cannot delete another's. */
