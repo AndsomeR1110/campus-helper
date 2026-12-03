@@ -14,7 +14,19 @@ const source = readFileSync(join(process.cwd(), "public/sw.js"), "utf8");
 
 type Listener = (event: unknown) => void;
 
-function loadServiceWorker({ network }: { network: "up" | "down" }) {
+function loadServiceWorker({
+  network,
+  notificationsResponse,
+  clients = [],
+}: {
+  network: "up" | "down";
+  notificationsResponse?: () => Response;
+  clients?: Array<{
+    url: string;
+    focus: ReturnType<typeof vi.fn>;
+    navigate?: ReturnType<typeof vi.fn>;
+  }>;
+}) {
   const listeners: Record<string, Listener> = {};
   const store = new Map<string, Response>();
   const cache = {
@@ -28,17 +40,25 @@ function loadServiceWorker({ network }: { network: "up" | "down" }) {
       for (const url of urls) store.set(url, new Response(`cached ${url}`));
     }),
   };
-  const fetchMock = vi.fn(async (request: Request) => {
+  const fetchMock = vi.fn(async (request: Request | string) => {
     if (network === "down") throw new TypeError("Failed to fetch");
-    return new Response(`network ${new URL(request.url).pathname}`);
+    const url = new URL(typeof request === "string" ? request : request.url, ORIGIN);
+    if (url.pathname === "/api/notifications" && notificationsResponse) {
+      return notificationsResponse();
+    }
+    return new Response(`network ${url.pathname}`);
   });
+  const showNotification = vi.fn(async () => undefined);
+  const openWindow = vi.fn(async () => undefined);
+  const matchAll = vi.fn(async () => clients);
 
   runInNewContext(source, {
     self: {
       location: new URL(ORIGIN),
       addEventListener: (type: string, listener: Listener) => (listeners[type] = listener),
       skipWaiting: vi.fn(),
-      clients: { claim: vi.fn() },
+      registration: { showNotification },
+      clients: { claim: vi.fn(), matchAll, openWindow },
     },
     caches: { open: vi.fn(async () => cache), keys: vi.fn(async () => []), delete: vi.fn() },
     fetch: fetchMock,
@@ -62,7 +82,34 @@ function loadServiceWorker({ network }: { network: "up" | "down" }) {
     await done;
   }
 
-  return { dispatch, install, cache, fetchMock };
+  async function push() {
+    let done: Promise<unknown> | undefined;
+    listeners.push({ waitUntil: (p: Promise<unknown>) => (done = p) });
+    await done;
+  }
+
+  async function clickNotification(data?: { href?: string }) {
+    const close = vi.fn();
+    let done: Promise<unknown> | undefined;
+    listeners.notificationclick({
+      notification: { close, data },
+      waitUntil: (p: Promise<unknown>) => (done = p),
+    });
+    await done;
+    return { close };
+  }
+
+  return {
+    dispatch,
+    install,
+    push,
+    clickNotification,
+    cache,
+    fetchMock,
+    showNotification,
+    openWindow,
+    matchAll,
+  };
 }
 
 describe("service worker", () => {
@@ -116,6 +163,95 @@ describe("service worker", () => {
 
     it("leaves API requests to fail, so the UI never shows a fake success (PWA-AC-04)", async () => {
       expect(await sw.dispatch("/api/space-bookings", { method: "POST" })).toBeUndefined();
+    });
+  });
+
+  describe("push notifications", () => {
+    it("fetches /api/notifications without caching and shows the latest unread notification", async () => {
+      const worker = loadServiceWorker({
+        network: "up",
+        notificationsResponse: () =>
+          Response.json({
+            data: {
+              unread: 1,
+              items: [
+                {
+                  id: "n-read",
+                  title: "Old alert",
+                  body: "Already read",
+                  href: "/schedule?week=1",
+                  readAt: "2026-11-01T00:00:00.000Z",
+                },
+                {
+                  id: "n-unread",
+                  title: "CS101 starts in 15 minutes",
+                  body: "Database Systems in SB 201.",
+                  href: "/schedule?week=3",
+                  readAt: null,
+                },
+              ],
+            },
+          }),
+      });
+
+      await worker.push();
+
+      expect(worker.fetchMock).toHaveBeenCalledWith("/api/notifications", {
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      expect(worker.cache.put).not.toHaveBeenCalled();
+      expect(worker.showNotification).toHaveBeenCalledWith("CS101 starts in 15 minutes", {
+        body: "Database Systems in SB 201.",
+        tag: "n-unread",
+        icon: "/icons/icon-192.png",
+        data: { href: "/schedule?week=3" },
+      });
+    });
+
+    it("does not display a notification when there are no unread items or fetch fails", async () => {
+      const noUnread = loadServiceWorker({
+        network: "up",
+        notificationsResponse: () => Response.json({ data: { unread: 0, items: [] } }),
+      });
+      await noUnread.push();
+      expect(noUnread.showNotification).not.toHaveBeenCalled();
+
+      const unauth = loadServiceWorker({
+        network: "up",
+        notificationsResponse: () => new Response("Unauthorized", { status: 401 }),
+      });
+      await unauth.push();
+      expect(unauth.showNotification).not.toHaveBeenCalled();
+    });
+
+    it("focuses and navigates an existing same-origin tab on notificationclick", async () => {
+      const focus = vi.fn(async () => undefined);
+      const navigate = vi.fn(async () => undefined);
+      const worker = loadServiceWorker({
+        network: "up",
+        clients: [{ url: `${ORIGIN}/home`, focus, navigate }],
+      });
+
+      const { close } = await worker.clickNotification({ href: "/schedule?week=3" });
+
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith(`${ORIGIN}/schedule?week=3`);
+      expect(focus).toHaveBeenCalledTimes(1);
+      expect(worker.openWindow).not.toHaveBeenCalled();
+    });
+
+    it("opens a new window and rejects cross-origin or unsafe hrefs on notificationclick", async () => {
+      const worker = loadServiceWorker({ network: "up", clients: [] });
+
+      await worker.clickNotification({ href: "https://evil.example/phish" });
+      expect(worker.openWindow).toHaveBeenLastCalledWith(`${ORIGIN}/notifications`);
+
+      await worker.clickNotification({ href: "//evil.example/phish" });
+      expect(worker.openWindow).toHaveBeenLastCalledWith(`${ORIGIN}/notifications`);
+
+      await worker.clickNotification({ href: "javascript:alert(1)" });
+      expect(worker.openWindow).toHaveBeenLastCalledWith(`${ORIGIN}/notifications`);
     });
   });
 });
