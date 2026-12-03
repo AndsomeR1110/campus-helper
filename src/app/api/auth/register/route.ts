@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { NextResponse } from "next/server";
 
 import { prisma } from "@/lib/db";
@@ -6,6 +7,13 @@ import { hashPassword } from "@/lib/auth/password";
 import { setSessionCookie } from "@/lib/auth/session";
 import { registerSchema } from "@/lib/auth/schemas";
 import { clientIp, createRateLimiter, enforceRateLimit } from "@/lib/rate-limit";
+
+function uniqueTargets(error: Prisma.PrismaClientKnownRequestError): string[] {
+  const target = error.meta?.target;
+  if (Array.isArray(target)) return target.map(String);
+  if (typeof target === "string") return [target];
+  return [];
+}
 
 /**
  * Rate limit (PRD 11.3): at most 10 registrations per IP in 15 minutes.
@@ -44,16 +52,34 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const passwordHash = await hashPassword(input.password);
 
-    const user = await prisma.user.create({
-      data: {
-        email: input.email,
-        name: input.name,
-        passwordHash,
-        studentNo: input.studentNo,
-        role: "STUDENT",
-      },
-      select: { id: true, email: true, name: true, role: true },
-    });
+    let user: { id: string; email: string; name: string; role: "STUDENT" | "TEACHER" | "ADMIN" };
+    try {
+      user = await prisma.user.create({
+        data: {
+          email: input.email,
+          name: input.name,
+          passwordHash,
+          studentNo: input.studentNo,
+          role: "STUDENT",
+        },
+        select: { id: true, email: true, name: true, role: true },
+      });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+        const targets = uniqueTargets(error);
+        if (targets.includes("studentNo")) {
+          throw new ApiError("CONFLICT", "This student number is already registered.", {
+            studentNo: "This student number is already registered.",
+          });
+        }
+        if (targets.includes("email")) {
+          throw new ApiError("EMAIL_ALREADY_REGISTERED", "This email is already registered.", {
+            email: "This email is already registered.",
+          });
+        }
+      }
+      throw error;
+    }
 
     await setSessionCookie({ sub: user.id, role: user.role });
     return created(user);

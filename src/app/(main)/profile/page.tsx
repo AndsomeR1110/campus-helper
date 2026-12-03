@@ -86,10 +86,11 @@ async function Account() {
             {t("Sign in to see your bookings and posts.")}
           </p>
         </div>
-        <Link href="/login?next=/profile" className={buttonStyles({ size: "sm" })}>
+        {/* Plain anchor avoids Next.js Link prefetching and ensures the stale cookie is cleared. */}
+        <a href="/api/auth/logout?next=/profile" className={buttonStyles({ size: "sm" })}>
           <LogIn />
           {t("Log in")}
-        </Link>
+        </a>
       </section>
     );
   }
