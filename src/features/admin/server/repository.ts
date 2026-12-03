@@ -38,7 +38,17 @@ export interface ModerationRepository {
   listReports(status: ReportStatus): Promise<ModerationReport[]>;
   getReport(id: string): Promise<ModerationReport | null>;
   createReport(record: NewReportRecord): Promise<ModerationReport>;
-  updateReport(id: string, patch: ReportPatch): Promise<ModerationReport>;
+  updateReport(
+    id: string,
+    patch: ReportPatch,
+    options?: { pendingOnly: true },
+  ): Promise<ModerationReport>;
   listAudit(limit: number): Promise<AuditEntry[]>;
   createAudit(record: NewAuditRecord): Promise<AuditEntry>;
+  transaction<T>(work: (tx: ModerationTransaction) => Promise<T>): Promise<T>;
+}
+
+export interface ModerationTransaction extends ModerationRepository {
+  /** Atomically hides the target post inside the same database transaction when supported. */
+  hidePost?: (postId: string, updatedAt: string) => Promise<void>;
 }

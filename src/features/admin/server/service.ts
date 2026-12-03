@@ -66,41 +66,52 @@ export function createModerationService({
       return { pending, history, audit };
     },
 
-    /** LF-AC-09: hiding the post and closing the report happen together, then get audited. */
+    /** LF-AC-09: hiding the post and closing the report happen atomically, then get audited. */
     async decideReport(reportId: string, decision: ReportDecision): Promise<ModerationReport> {
       const admin = requireModerator(await currentActor());
-      const report = await repository.getReport(reportId);
-      if (!report) throw new LostFoundError("NOT_FOUND", "This report no longer exists.");
-      if (!canDecideReport(report.status)) {
-        throw new LostFoundError("CONFLICT", "This report has already been handled.");
-      }
-
-      if (decision === "HIDE") {
-        await lostFound.hidePostAsModerator(report.postId);
-      }
-
       const at = now().toISOString();
-      const updated = await repository.updateReport(reportId, {
-        status: decision === "HIDE" ? "RESOLVED" : "DISMISSED",
-        resolvedAt: at,
-        handledById: admin.id,
-        handledByName: admin.name,
-      });
 
-      await repository.createAudit({
-        id: nextId(),
-        actor: admin,
-        action: AUDIT_ACTIONS[decision],
-        targetType: "REPORT",
-        targetId: reportId,
-        note:
-          decision === "HIDE"
-            ? `Post "${report.postTitle}" hidden after review.`
-            : `Report on "${report.postTitle}" dismissed.`,
-        createdAt: at,
-      });
+      return repository.transaction(async (tx) => {
+        const report = await tx.getReport(reportId);
+        if (!report) throw new LostFoundError("NOT_FOUND", "This report no longer exists.");
+        if (!canDecideReport(report.status)) {
+          throw new LostFoundError("CONFLICT", "This report has already been handled.");
+        }
 
-      return updated;
+        const updated = await tx.updateReport(
+          reportId,
+          {
+            status: decision === "HIDE" ? "RESOLVED" : "DISMISSED",
+            resolvedAt: at,
+            handledById: admin.id,
+            handledByName: admin.name,
+          },
+          { pendingOnly: true },
+        );
+
+        if (decision === "HIDE") {
+          if (tx.hidePost) {
+            await tx.hidePost(report.postId, at);
+          } else {
+            await lostFound.hidePostAsModerator(report.postId);
+          }
+        }
+
+        await tx.createAudit({
+          id: nextId(),
+          actor: admin,
+          action: AUDIT_ACTIONS[decision],
+          targetType: "REPORT",
+          targetId: reportId,
+          note:
+            decision === "HIDE"
+              ? `Post "${report.postTitle}" hidden after review.`
+              : `Report on "${report.postTitle}" dismissed.`,
+          createdAt: at,
+        });
+
+        return updated;
+      });
     },
   };
 }
