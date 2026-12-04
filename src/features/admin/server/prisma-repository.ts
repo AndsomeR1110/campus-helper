@@ -1,14 +1,16 @@
-import type { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 import { LostFoundError } from "@/features/lost-found";
 
 import type { AuditEntry, ModerationReport, ReportStatus } from "../types";
 import type {
-  ModerationRepository,
+  ModerationTransaction,
   NewAuditRecord,
   NewReportRecord,
   ReportPatch,
 } from "./repository";
+
+type Client = PrismaClient | Prisma.TransactionClient;
 
 const reportInclude = {
   post: { select: { title: true, kind: true } },
@@ -53,7 +55,7 @@ function toAudit(row: AuditRow): AuditEntry {
 }
 
 /** Prisma storage for the moderation queue and the audit trail. */
-export function createPrismaModerationRepository(client: PrismaClient): ModerationRepository {
+export function createPrismaModerationRepository(client: Client): ModerationTransaction {
   return {
     async listReports(status: ReportStatus) {
       const rows = await client.report.findMany({
@@ -95,7 +97,7 @@ export function createPrismaModerationRepository(client: PrismaClient): Moderati
       }
     },
 
-    async updateReport(id, patch: ReportPatch) {
+    async updateReport(id, patch: ReportPatch, options) {
       const data: Prisma.ReportUpdateInput = {};
       if (patch.status) data.status = patch.status;
       if (patch.resolvedAt !== undefined) {
@@ -106,8 +108,33 @@ export function createPrismaModerationRepository(client: PrismaClient): Moderati
           ? { connect: { id: patch.handledById } }
           : { disconnect: true };
       }
-      const row = await client.report.update({ where: { id }, data, include: reportInclude });
-      return toReport(row);
+      try {
+        const row = await client.report.update({
+          where: { id, ...(options?.pendingOnly && { status: "PENDING" }) },
+          data,
+          include: reportInclude,
+        });
+        return toReport(row);
+      } catch (error) {
+        if (
+          options?.pendingOnly &&
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === "P2025"
+        ) {
+          throw new LostFoundError("CONFLICT", "This report has already been handled.");
+        }
+        throw error;
+      }
+    },
+
+    async hidePost(postId: string, updatedAt: string) {
+      const result = await client.lostFoundPost.updateMany({
+        where: { id: postId },
+        data: { status: "HIDDEN", updatedAt: new Date(updatedAt) },
+      });
+      if (result.count === 0) {
+        throw new LostFoundError("NOT_FOUND", "This post does not exist.");
+      }
     },
 
     async listAudit(limit) {
@@ -133,6 +160,13 @@ export function createPrismaModerationRepository(client: PrismaClient): Moderati
         include: auditInclude,
       });
       return toAudit(row);
+    },
+
+    async transaction(work) {
+      if (!("$transaction" in client)) {
+        throw new Error("Nested transactions need the root Prisma client.");
+      }
+      return client.$transaction((tx) => work(createPrismaModerationRepository(tx)));
     },
   };
 }

@@ -16,11 +16,12 @@ let dummyHash: Promise<string> | undefined;
 const getDummyHash = () => (dummyHash ??= hashPassword("campus-helper-timing-guard"));
 
 /**
- * Rate limit (PRD 11.3): at most 10 failed attempts per IP + email in 10 minutes.
- * Only *failures* count — a successful sign-in clears the bucket, so a user who
- * mistypes twice and then gets it right is not penalised.
+ * Rate limit (PRD 11.3): at most 10 failed attempts per IP + email and 30 per IP
+ * across distinct emails in 10 minutes (stops credential stuffing from one IP).
+ * Only *failures* count — a successful sign-in clears the per-account bucket.
  */
 const loginLimiter = createRateLimiter({ limit: 10, windowMs: 10 * 60_000 });
+const loginIpLimiter = createRateLimiter({ limit: 30, windowMs: 10 * 60_000 });
 
 /**
  * 登录（PG-01 / AUTH-AC-02）。
@@ -32,8 +33,11 @@ export async function POST(request: Request): Promise<NextResponse> {
     const body = await readJson(request);
     const input = loginSchema.parse(body);
 
-    const limiterKey = `login:${clientIp(request)}:${input.email}`;
+    const ip = clientIp(request);
+    const limiterKey = `login:${ip}:${input.email}`;
+    const ipKey = `login-ip:${ip}`;
     enforceRateLimit(loginLimiter, limiterKey);
+    enforceRateLimit(loginIpLimiter, ipKey);
 
     const user = await prisma.user.findUnique({
       where: { email: input.email },
@@ -49,6 +53,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     if (!user || !user.isActive || !valid) {
       loginLimiter.hit(limiterKey);
+      loginIpLimiter.hit(ipKey);
       throw genericError;
     }
 

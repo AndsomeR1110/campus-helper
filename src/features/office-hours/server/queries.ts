@@ -24,7 +24,11 @@ export async function listTeachers(params: {
       office: true,
       keywords: true,
       slots: {
-        where: { status: "OPEN", startsAt: { gt: now } },
+        where: {
+          status: "OPEN",
+          startsAt: { gt: now },
+          bookings: { none: { status: { in: ["CONFIRMED", "COMPLETED"] } } },
+        },
         select: { id: true },
       },
     },
@@ -112,7 +116,8 @@ export async function getTeacherDetail(
       department: teacher.department,
       office: teacher.office,
       keywords: teacher.keywords,
-      openSlotCount: slots.filter((s) => s.status === "OPEN" && !s.bookedByMe).length,
+      openSlotCount: slots.filter((s) => s.status === "OPEN" && !s.isPast && s.bookingCount === 0)
+        .length,
     },
     slots,
   };

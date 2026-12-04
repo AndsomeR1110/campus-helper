@@ -4,7 +4,16 @@ import { useTranslations } from "@/lib/i18n/client";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 
-import { Button, DateTimePicker, FormField, Input, Select, Textarea, toast } from "@/components/ui";
+import {
+  Button,
+  DateTimePicker,
+  FormField,
+  Input,
+  Select,
+  Textarea,
+  toast,
+  useOffline,
+} from "@/components/ui";
 
 import {
   CATEGORY_LABELS,
@@ -29,6 +38,7 @@ function isoFromLocal(value: string): string {
 export function PostForm() {
   const t = useTranslations();
   const router = useRouter();
+  const offline = useOffline();
   const [kind, setKind] = useState<PostKind>("LOST");
   const [category, setCategory] = useState<PostCategory>("ELECTRONICS");
   const [occurredAt, setOccurredAt] = useState("");
@@ -167,7 +177,9 @@ export function PostForm() {
         />
       </FormField>
 
-      <Button type="submit" size="lg" fullWidth loading={pending}>
+      {offline ? <p className="text-body-sm text-text-muted">{t("Unavailable offline.")}</p> : null}
+
+      <Button type="submit" size="lg" fullWidth loading={pending} disabled={offline}>
         {t("Publish post")}
       </Button>
     </form>

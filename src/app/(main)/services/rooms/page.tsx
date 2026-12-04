@@ -1,3 +1,4 @@
+import { getTranslations } from "@/lib/i18n/server";
 import type { Metadata } from "next";
 import { PageContainer, TopBar } from "@/components/layout";
 import { SchoolRoomsConnection } from "@/features/school-rooms";
@@ -13,10 +14,11 @@ async function Content() {
   const user = await getCurrentUser();
   return <SchoolRoomsConnection key={user.id} actorId={user.id} today={dayKey(new Date())} />;
 }
-export default function RoomsPage() {
+export default async function RoomsPage() {
+  const t = await getTranslations();
   return (
     <>
-      <TopBar title="Discussion rooms" backHref="/services" />
+      <TopBar title={t("Discussion rooms")} backHref="/services" />
       <PageContainer>
         <Suspense fallback={null}>
           <Content />

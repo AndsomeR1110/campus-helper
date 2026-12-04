@@ -22,6 +22,7 @@ export function toCourse(row: CourseRow): Course {
     firstWeek: row.firstWeek,
     lastWeek: row.lastWeek,
     weekParity: row.weekParity as WeekParity,
+    reminderOffsetMinutes: row.reminderRule?.enabled ? row.reminderRule.offsetMinutes : null,
   };
 }
 

@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { DEMO_POSTS } from "../demo-data";
 import { LostFoundError } from "../rules";
 import type { LostFoundErrorCode } from "../rules";
+import { createMemoryRepository } from "../server/memory-repository";
+import { createLostFoundService } from "../server/service";
+import type { ImageStorage } from "../server/storage";
 import { admin, makeHarness, mei, NOW, teacher, VALID_POST, wei } from "./fixtures";
 
 /** Asserts the thrown error without leaking a stack trace into the output. */
@@ -261,5 +264,186 @@ describe("finishing a post (LF-AC-07, LF-AC-08)", () => {
 
     harness.as(wei);
     expect((await harness.service.setPostStatus("post-02", "CLOSED")).status).toBe("CLOSED");
+  });
+});
+
+const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+
+describe("image uploads and claim concurrency", () => {
+  it("refuses attaching an image to RESOLVED, CLOSED, or HIDDEN posts", async () => {
+    const stored = new Map<string, { bytes: Uint8Array; type: string }>();
+    const storage: ImageStorage = {
+      put: vi.fn(async (key, bytes, type) => {
+        stored.set(key, { bytes, type });
+        return `/api/lost-found/images/${key}`;
+      }),
+      read: vi.fn(async (key) => stored.get(key) ?? null),
+      remove: vi.fn(async (key) => {
+        stored.delete(key);
+      }),
+    };
+    const repository = createMemoryRepository({ posts: DEMO_POSTS });
+    const service = createLostFoundService({
+      repository,
+      currentViewer: async () => wei,
+      now: () => NOW,
+      nextId: () => "img_key_12345678",
+      storage,
+    });
+
+    // post-05 belongs to Wei and is HIDDEN
+    await expectError(
+      () =>
+        service.attachImage("post-05", {
+          name: "item.png",
+          declaredType: "image/png",
+          bytes: PNG_BYTES,
+        }),
+      "FORBIDDEN",
+    );
+
+    // Close post-02 and try attaching an image
+    await service.setPostStatus("post-02", "CLOSED");
+    await expectError(
+      () =>
+        service.attachImage("post-02", {
+          name: "item.png",
+          declaredType: "image/png",
+          bytes: PNG_BYTES,
+        }),
+      "FORBIDDEN",
+    );
+    expect(storage.put).not.toHaveBeenCalled();
+  });
+
+  it("keeps the previous image intact and removes the new file if updatePost fails", async () => {
+    const stored = new Map<string, { bytes: Uint8Array; type: string }>([
+      ["old_key_12345678", { bytes: PNG_BYTES, type: "image/png" }],
+    ]);
+    const storage: ImageStorage = {
+      put: vi.fn(async (key, bytes, type) => {
+        stored.set(key, { bytes, type });
+        return `/api/lost-found/images/${key}`;
+      }),
+      read: vi.fn(async (key) => stored.get(key) ?? null),
+      remove: vi.fn(async (key) => {
+        stored.delete(key);
+      }),
+    };
+    const baseRepo = createMemoryRepository({
+      posts: DEMO_POSTS.map((post) =>
+        post.id === "post-02"
+          ? {
+              ...post,
+              image: {
+                name: "old.png",
+                type: "image/png",
+                size: PNG_BYTES.byteLength,
+                url: "/api/lost-found/images/old_key_12345678",
+              },
+            }
+          : post,
+      ),
+    });
+    const failingRepo = {
+      ...baseRepo,
+      updatePost: vi.fn(async () => {
+        throw new Error("DB write failed");
+      }),
+    };
+    const service = createLostFoundService({
+      repository: failingRepo,
+      currentViewer: async () => wei,
+      now: () => NOW,
+      nextId: () => "new_key_87654321",
+      storage,
+    });
+
+    await expect(
+      service.attachImage("post-02", {
+        name: "new.png",
+        declaredType: "image/png",
+        bytes: PNG_BYTES,
+      }),
+    ).rejects.toThrow("DB write failed");
+
+    expect(stored.has("old_key_12345678")).toBe(true);
+    expect(stored.has("new_key_87654321")).toBe(false);
+  });
+
+  it("prevents a racing REJECT from overwriting an APPROVED claim or reopening the post", async () => {
+    const baseRepo = createMemoryRepository({ posts: DEMO_POSTS });
+    let viewer = wei;
+    let seq = 0;
+    const baseService = createLostFoundService({
+      repository: baseRepo,
+      currentViewer: async () => viewer,
+      now: () => NOW,
+      nextId: () => `id-${++seq}`,
+    });
+
+    const claim = await baseService.submitClaim("post-01", {
+      message: "The bottle has a blue lid and a scratch at the bottom.",
+    });
+
+    // Simulate a racing REJECT that saw the claim as PENDING before ACCEPT committed.
+    const racingService = createLostFoundService({
+      repository: {
+        ...baseRepo,
+        async transaction(work) {
+          viewer = mei;
+          await baseService.decideClaim(claim.id, "ACCEPT");
+          return baseRepo.transaction(work);
+        },
+      },
+      currentViewer: async () => mei,
+      now: () => NOW,
+      nextId: () => `id-${++seq}`,
+    });
+
+    await expectError(() => racingService.decideClaim(claim.id, "REJECT"), "CONFLICT");
+    expect((await baseRepo.getClaim(claim.id))?.status).toBe("APPROVED");
+    expect((await baseRepo.getPost("post-01"))?.status).toBe("CLAIM_PENDING");
+  });
+
+  it("prevents a racing submitClaim from creating a PENDING claim after another claim is APPROVED", async () => {
+    const baseRepo = createMemoryRepository({ posts: DEMO_POSTS });
+    let viewer = wei;
+    let seq = 0;
+    const baseService = createLostFoundService({
+      repository: baseRepo,
+      currentViewer: async () => viewer,
+      now: () => NOW,
+      nextId: () => `id-${++seq}`,
+    });
+
+    const claim = await baseService.submitClaim("post-01", {
+      message: "The bottle has a blue lid and a scratch at the bottom.",
+    });
+
+    const racingClaimant = createLostFoundService({
+      repository: {
+        ...baseRepo,
+        async transaction(work) {
+          viewer = mei;
+          await baseService.decideClaim(claim.id, "ACCEPT");
+          return baseRepo.transaction(work);
+        },
+      },
+      currentViewer: async () => teacher,
+      now: () => NOW,
+      nextId: () => `id-${++seq}`,
+    });
+
+    await expectError(
+      () =>
+        racingClaimant.submitClaim("post-01", {
+          message: "I also think this bottle might be mine from class.",
+        }),
+      "FORBIDDEN",
+    );
+    const claims = await baseRepo.listClaimsForPost("post-01");
+    expect(claims).toHaveLength(1);
+    expect(claims[0]?.status).toBe("APPROVED");
   });
 });

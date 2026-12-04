@@ -1,3 +1,4 @@
+import { getTranslations } from "@/lib/i18n/server";
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { PageContainer, TopBar } from "@/components/layout";
@@ -11,10 +12,11 @@ async function Content() {
   return <SchoolTimetableConnection key={user.id} actorId={user.id} />;
 }
 
-export default function Page() {
+export default async function Page() {
+  const t = await getTranslations();
   return (
     <>
-      <TopBar title="School timetable" backHref="/courses" />
+      <TopBar title={t("School timetable")} backHref="/courses" />
       <PageContainer width="content">
         <Suspense fallback={<ConnectionSkeleton />}>
           <Content />

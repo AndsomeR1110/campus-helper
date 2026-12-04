@@ -4,7 +4,7 @@ import { useTranslations } from "@/lib/i18n/client";
 import { Flag } from "lucide-react";
 import { useState } from "react";
 
-import { Button, FormField, Modal, Textarea, toast } from "@/components/ui";
+import { Button, FormField, Modal, Textarea, toast, useOffline } from "@/components/ui";
 import { REPORT_MAX_LENGTH } from "@/features/lost-found";
 
 export interface ReportDialogProps {
@@ -14,6 +14,7 @@ export interface ReportDialogProps {
 /** Any signed-in student can report a post from the detail page (FR-LF-08). */
 export function ReportDialog({ postId }: ReportDialogProps) {
   const t = useTranslations();
+  const offline = useOffline();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +66,7 @@ export function ReportDialog({ postId }: ReportDialogProps) {
             <Button
               size="sm"
               loading={pending}
-              disabled={reason.trim().length < 10}
+              disabled={offline || reason.trim().length < 10}
               onClick={() => void submit()}
             >
               {t("Send report")}
@@ -87,6 +88,9 @@ export function ReportDialog({ postId }: ReportDialogProps) {
             onChange={(event) => setReason(event.target.value)}
           />
         </FormField>
+        {offline ? (
+          <p className="mt-2 text-body-sm text-text-muted">{t("Unavailable offline.")}</p>
+        ) : null}
       </Modal>
     </>
   );

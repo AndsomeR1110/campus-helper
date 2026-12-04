@@ -15,6 +15,7 @@ import {
   Textarea,
   cardStyles,
   toast,
+  useOffline,
 } from "@/components/ui";
 import { formatRelativeDay, formatTime } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -38,6 +39,7 @@ interface Props {
 export function ClaimPanel({ post, claims, isAuthor, canClaim }: Props) {
   const t = useTranslations();
   const router = useRouter();
+  const offline = useOffline();
   const [message, setMessage] = useState("");
   const [pending, setPending] = useState<string | null>(null);
   const [decision, setDecision] = useState<{ id: string; accept: boolean } | null>(null);
@@ -111,8 +113,7 @@ export function ClaimPanel({ post, claims, isAuthor, canClaim }: Props) {
             {claims.map((claim) => {
               const open =
                 claim.status === "PENDING" &&
-                post.status !== "RESOLVED" &&
-                post.status !== "CLOSED";
+                (post.status === "OPEN" || post.status === "CLAIM_PENDING");
               return (
                 <li
                   key={claim.id}
@@ -142,25 +143,32 @@ export function ClaimPanel({ post, claims, isAuthor, canClaim }: Props) {
                     {claim.message}
                   </blockquote>
                   {open ? (
-                    <div className="grid grid-cols-2 gap-2">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        loading={pending === claim.id}
-                        onClick={() => setDecision({ id: claim.id, accept: false })}
-                      >
-                        <X />
-                        {t("Reject")}
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        loading={pending === claim.id}
-                        onClick={() => setDecision({ id: claim.id, accept: true })}
-                      >
-                        <Check />
-                        {t("Accept")}
-                      </Button>
+                    <div className="flex flex-col gap-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          loading={pending === claim.id}
+                          disabled={offline}
+                          onClick={() => setDecision({ id: claim.id, accept: false })}
+                        >
+                          <X />
+                          {t("Reject")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          loading={pending === claim.id}
+                          disabled={offline}
+                          onClick={() => setDecision({ id: claim.id, accept: true })}
+                        >
+                          <Check />
+                          {t("Accept")}
+                        </Button>
+                      </div>
+                      {offline ? (
+                        <p className="text-caption text-text-muted">{t("Unavailable offline.")}</p>
+                      ) : null}
                     </div>
                   ) : null}
                 </li>
@@ -272,12 +280,13 @@ export function ClaimPanel({ post, claims, isAuthor, canClaim }: Props) {
         <Button
           onClick={submitClaim}
           loading={pending === "claim"}
-          disabled={length < CLAIM_MIN_LENGTH}
+          disabled={offline || length < CLAIM_MIN_LENGTH}
         >
           <Send />
           {t("Send claim")}
         </Button>
       </div>
+      {offline ? <p className="text-body-sm text-text-muted">{t("Unavailable offline.")}</p> : null}
     </section>
   );
 }

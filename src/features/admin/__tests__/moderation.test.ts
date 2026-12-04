@@ -174,4 +174,75 @@ describe("deciding a report", () => {
       "CONFLICT",
     );
   });
+
+  it("rolls back report decision atomically if hiding the post or writing audit fails", async () => {
+    const posts = createMemoryRepository({ posts: DEMO_POSTS as LostFoundPost[] });
+    const lostFound = createLostFoundService({
+      repository: posts,
+      currentViewer: async () => admin,
+      now: () => NOW,
+      nextId: () => "id-lf",
+    });
+    const baseRepo = createMemoryModerationRepository({ reports: [report()], audit: [] });
+    const failingAuditRepo = {
+      ...baseRepo,
+      async transaction<T>(
+        work: (tx: Parameters<Parameters<typeof baseRepo.transaction>[0]>[0]) => Promise<T>,
+      ): Promise<T> {
+        return baseRepo.transaction((tx) =>
+          work({
+            ...tx,
+            async createAudit() {
+              throw new Error("Audit insert failed");
+            },
+          }),
+        );
+      },
+    };
+    const service = createModerationService({
+      repository: failingAuditRepo,
+      lostFound,
+      currentViewer: async () => admin,
+      currentActor: async () => admin,
+      now: () => NOW,
+      nextId: () => "id-audit",
+    });
+
+    await expect(service.decideReport("report-01", "DISMISS")).rejects.toThrow(
+      "Audit insert failed",
+    );
+    expect((await baseRepo.getReport("report-01"))?.status).toBe("PENDING");
+    expect(await baseRepo.listAudit(10)).toHaveLength(0);
+  });
+
+  it("rejects a racing second decision with CONFLICT without duplicating audit entries", async () => {
+    const harness = makeHarness();
+    harness.as(admin);
+
+    const racingService = createModerationService({
+      repository: {
+        ...harness.repository,
+        async transaction(work) {
+          await harness.service.decideReport("report-01", "HIDE");
+          return harness.repository.transaction(work);
+        },
+      },
+      lostFound: createLostFoundService({
+        repository: harness.posts,
+        currentViewer: async () => admin,
+        now: () => NOW,
+        nextId: () => "id-r",
+      }),
+      currentViewer: async () => admin,
+      currentActor: async () => admin,
+      now: () => NOW,
+      nextId: () => "id-race",
+    });
+
+    expect(await errorCode(() => racingService.decideReport("report-01", "DISMISS"))).toBe(
+      "CONFLICT",
+    );
+    expect((await harness.repository.getReport("report-01"))?.status).toBe("RESOLVED");
+    expect(await harness.repository.listAudit(10)).toHaveLength(1);
+  });
 });

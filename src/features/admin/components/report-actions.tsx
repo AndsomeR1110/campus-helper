@@ -4,7 +4,7 @@ import { useTranslations } from "@/lib/i18n/client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { Button, ConfirmDialog, toast } from "@/components/ui";
+import { Button, ConfirmDialog, toast, useOffline } from "@/components/ui";
 
 import type { ModerationReport, ReportDecision } from "../types";
 
@@ -16,6 +16,7 @@ export interface ReportActionsProps {
 export function ReportActions({ report }: ReportActionsProps) {
   const t = useTranslations();
   const router = useRouter();
+  const offline = useOffline();
   const [decision, setDecision] = useState<ReportDecision | null>(null);
   const [pending, setPending] = useState(false);
 
@@ -46,12 +47,20 @@ export function ReportActions({ report }: ReportActionsProps) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" onClick={() => setDecision("HIDE")}>
+      <Button size="sm" disabled={offline} onClick={() => setDecision("HIDE")}>
         {t("Hide post")}
       </Button>
-      <Button variant="secondary" size="sm" onClick={() => setDecision("DISMISS")}>
+      <Button
+        variant="secondary"
+        size="sm"
+        disabled={offline}
+        onClick={() => setDecision("DISMISS")}
+      >
         {t("Keep post")}
       </Button>
+      {offline ? (
+        <span className="text-caption text-text-muted">{t("Unavailable offline.")}</span>
+      ) : null}
 
       <ConfirmDialog
         open={decision !== null}

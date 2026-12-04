@@ -1,6 +1,7 @@
 import { byNewestFirst, matchesFilters } from "../filters";
 import {
   canDecideClaimForPost,
+  canEditPost,
   canReadClaims,
   canSetPostStatus,
   canSubmitClaim,
@@ -24,7 +25,7 @@ import type {
 } from "../types";
 import { validateImageUpload } from "../image";
 import type { LostFoundRepository } from "./repository";
-import type { ImageStorage } from "./storage";
+import { isValidImageKey, type ImageStorage, type StoredImage } from "./storage";
 
 export interface LostFoundServiceDeps {
   repository: LostFoundRepository;
@@ -117,23 +118,6 @@ export function createLostFoundService({
 
     async submitClaim(postId: string, input: NewClaimInput): Promise<LostFoundClaim> {
       const viewer = requireViewer(await currentViewer());
-      const post = await repository.getPost(postId);
-      if (!post || !canViewPost(post, viewer)) {
-        throw new LostFoundError("NOT_FOUND", "This post is not available.");
-      }
-      if (!canSubmitClaim(post, viewer)) {
-        throw new LostFoundError("FORBIDDEN", "This item cannot be claimed right now.");
-      }
-
-      const existing = await repository.listClaimsForPost(postId);
-      if (existing.some((claim) => claim.status === "APPROVED")) {
-        throw new LostFoundError("FORBIDDEN", "This item has already been claimed.");
-      }
-      const mine = existing.find(
-        (claim) => claim.claimantId === viewer.id && claim.status === "PENDING",
-      );
-      if (mine) throw new LostFoundError("CONFLICT", "You already sent a claim for this item.");
-
       const at = now().toISOString();
       const claim: LostFoundClaim = {
         id: nextId(),
@@ -147,12 +131,44 @@ export function createLostFoundService({
       };
 
       return repository.transaction(async (tx) => {
+        const post = await tx.getPost(postId);
+        if (!post || !canViewPost(post, viewer)) {
+          throw new LostFoundError("NOT_FOUND", "This post is not available.");
+        }
+        if (!canSubmitClaim(post, viewer)) {
+          throw new LostFoundError("FORBIDDEN", "This item cannot be claimed right now.");
+        }
+
+        // Lock the post row first so concurrent claim submissions and claim
+        // approvals serialize on the same post in PostgreSQL.
         await tx.updatePost(
           postId,
           { status: "CLAIM_PENDING", updatedAt: at },
           { activeOnly: true },
         );
-        return tx.createClaim(claim);
+
+        const existing = await tx.listClaimsForPost(postId);
+        if (existing.some((item) => item.status === "APPROVED")) {
+          throw new LostFoundError("FORBIDDEN", "This item has already been claimed.");
+        }
+        const mine = existing.find(
+          (item) => item.claimantId === viewer.id && item.status === "PENDING",
+        );
+        if (mine) throw new LostFoundError("CONFLICT", "You already sent a claim for this item.");
+
+        try {
+          return await tx.createClaim(claim);
+        } catch (error) {
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "P2002"
+          ) {
+            throw new LostFoundError("CONFLICT", "You already sent a claim for this item.");
+          }
+          throw error;
+        }
       });
     },
 
@@ -177,16 +193,29 @@ export function createLostFoundService({
 
       const at = now().toISOString();
       return repository.transaction(async (tx) => {
+        // Lock the active post row first; rejects with NOT_FOUND if closed concurrently.
+        await tx.updatePost(post.id, { updatedAt: at }, { activeOnly: true });
+
+        const freshClaim = await tx.getClaim(claimId);
+        if (!freshClaim) throw new LostFoundError("NOT_FOUND", "This claim is not available.");
+        if (freshClaim.status !== "PENDING") {
+          throw new LostFoundError("CONFLICT", "This claim has already been decided.");
+        }
+
         if (decision === "ACCEPT") {
           const siblings = await tx.listClaimsForPost(post.id);
           if (siblings.some((sibling) => sibling.id !== claimId && sibling.status === "APPROVED")) {
             throw new LostFoundError("FORBIDDEN", "This item has already been claimed.");
           }
+          const accepted = await tx.updateClaim(
+            claimId,
+            { status: "APPROVED", decidedAt: at },
+            { pendingOnly: true },
+          );
           for (const [id, status] of claimStatusesAfterAccept(siblings, claimId)) {
             if (id === claimId) continue;
-            await tx.updateClaim(id, { status, decidedAt: at });
+            await tx.updateClaim(id, { status, decidedAt: at }, { pendingOnly: true });
           }
-          const accepted = await tx.updateClaim(claimId, { status: "APPROVED", decidedAt: at });
           const updated = await tx.updatePost(
             post.id,
             { status: "CLAIM_PENDING", updatedAt: at },
@@ -195,11 +224,18 @@ export function createLostFoundService({
           return { claim: accepted, post: updated };
         }
 
-        const rejected = await tx.updateClaim(claimId, { status: "REJECTED", decidedAt: at });
-        const remaining = await tx.countPendingClaims(post.id);
+        const rejected = await tx.updateClaim(
+          claimId,
+          { status: "REJECTED", decidedAt: at },
+          { pendingOnly: true },
+        );
+        const siblings = await tx.listClaimsForPost(post.id);
+        const hasApproved = siblings.some((sibling) => sibling.status === "APPROVED");
+        const remaining = siblings.filter((sibling) => sibling.status === "PENDING").length;
+        const nextStatus = hasApproved ? "CLAIM_PENDING" : postStatusAfterReject(remaining);
         const updated = await tx.updatePost(
           post.id,
-          { status: postStatusAfterReject(remaining), updatedAt: at },
+          { status: nextStatus, updatedAt: at },
           { activeOnly: true },
         );
         return { claim: rejected, post: updated };
@@ -240,6 +276,9 @@ export function createLostFoundService({
       if (post.authorId !== viewer.id) {
         throw new LostFoundError("FORBIDDEN", "Only the author can add a photo.");
       }
+      if (!canEditPost(post, viewer)) {
+        throw new LostFoundError("FORBIDDEN", "This post can no longer be edited.");
+      }
       if (!storage) throw new Error("No image storage configured.");
 
       const type = validateImageUpload({
@@ -251,10 +290,44 @@ export function createLostFoundService({
       const url = await storage.put(key, upload.bytes, type);
       const image = { name: upload.name.slice(0, 120), type, size: upload.bytes.byteLength, url };
 
-      const previous = post.image?.url?.split("/").pop();
-      if (previous) await storage.remove(previous);
+      let updated: LostFoundPost;
+      try {
+        updated = await repository.updatePost(
+          postId,
+          { image, updatedAt: now().toISOString() },
+          { activeOnly: true },
+        );
+      } catch (error) {
+        await storage.remove(key).catch(() => {});
+        throw error;
+      }
 
-      return repository.updatePost(postId, { image, updatedAt: now().toISOString() });
+      const previous = post.image?.url?.split("/").pop();
+      if (previous && previous !== key) {
+        await storage.remove(previous).catch(() => {});
+      }
+
+      return updated;
+    },
+
+    /** Serves a stored photo only to signed-in viewers allowed to see its owning post. */
+    async getImage(key: string): Promise<StoredImage> {
+      const viewer = requireViewer(await currentViewer());
+      if (!storage) throw new Error("No image storage configured.");
+      if (!isValidImageKey(key)) {
+        throw new LostFoundError("NOT_FOUND", "This photo is not available.");
+      }
+
+      const post = await repository.getPostByImageUrl(`/api/lost-found/images/${key}`);
+      if (!post || !canViewPost(post, viewer)) {
+        throw new LostFoundError("NOT_FOUND", "This photo is not available.");
+      }
+
+      const stored = await storage.read(key);
+      if (!stored) {
+        throw new LostFoundError("NOT_FOUND", "This photo is not available.");
+      }
+      return stored;
     },
 
     /** Narrow view for moderation: no claims, no description. */

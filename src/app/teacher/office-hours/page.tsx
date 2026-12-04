@@ -185,8 +185,7 @@ async function TeacherDashboard({ userId }: { userId: string }) {
               className="size-4 transition-transform group-open:rotate-90"
               aria-hidden
             />
-            {t("Past slots (")}
-            {past.length})
+            {t("Past slots ({count})", { count: past.length })}
           </summary>
           <ul className="mt-2 grid gap-2 opacity-80 md:grid-cols-2">
             {past.map((slot) => (

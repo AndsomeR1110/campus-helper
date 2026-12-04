@@ -68,7 +68,9 @@ async function TeacherDetail({ id, userId }: { id: string; userId: string }) {
     const key = dayKey(slot.startsAt);
     days.set(key, [...(days.get(key) ?? []), slot]);
   }
-  const openCount = slots.filter((slot) => slot.status === "OPEN" && !slot.isPast).length;
+  const openCount = slots.filter(
+    (slot) => slot.status === "OPEN" && !slot.isPast && slot.bookingCount === 0,
+  ).length;
 
   return (
     <>

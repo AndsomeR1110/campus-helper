@@ -65,7 +65,7 @@ export function createMemoryModerationRepository(seed: Seed = SEED): ModerationR
     return reports.find((report) => report.id === id);
   }
 
-  return {
+  const repository: ModerationRepository = {
     async listReports(status) {
       return reports
         .filter((report) => report.status === status)
@@ -73,7 +73,8 @@ export function createMemoryModerationRepository(seed: Seed = SEED): ModerationR
     },
 
     async getReport(id) {
-      return find(id) ?? null;
+      const report = find(id);
+      return report ? { ...report } : null;
     },
 
     async createReport(record: NewReportRecord) {
@@ -100,12 +101,15 @@ export function createMemoryModerationRepository(seed: Seed = SEED): ModerationR
         handledByName: null,
       };
       reports.push(report);
-      return report;
+      return { ...report };
     },
 
-    async updateReport(id, patch: ReportPatch) {
+    async updateReport(id, patch: ReportPatch, options) {
       const report = find(id);
       if (!report) throw new LostFoundError("NOT_FOUND", "This report no longer exists.");
+      if (options?.pendingOnly && report.status !== "PENDING") {
+        throw new LostFoundError("CONFLICT", "This report has already been handled.");
+      }
       Object.assign(report, patch);
       return { ...report };
     },
@@ -126,7 +130,21 @@ export function createMemoryModerationRepository(seed: Seed = SEED): ModerationR
         createdAt: record.createdAt,
       };
       audit.push(entry);
-      return entry;
+      return { ...entry };
+    },
+
+    async transaction(work) {
+      const reportsSnapshot = reports.map((report) => ({ ...report }));
+      const auditSnapshot = audit.map((entry) => ({ ...entry }));
+      try {
+        return await work(repository);
+      } catch (error) {
+        reports.splice(0, reports.length, ...reportsSnapshot);
+        audit.splice(0, audit.length, ...auditSnapshot);
+        throw error;
+      }
     },
   };
+
+  return repository;
 }

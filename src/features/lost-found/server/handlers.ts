@@ -25,12 +25,14 @@ const CODE_BY_STATUS: Record<LostFoundError["status"], ApiError["code"]> = {
   409: "CONFLICT",
 };
 
-function response(error: unknown) {
+export function lostFoundErrorResponse(error: unknown) {
   if (error instanceof LostFoundError) {
     return toErrorResponse(new ApiError(CODE_BY_STATUS[error.status], error.message));
   }
   return toErrorResponse(error);
 }
+
+const response = lostFoundErrorResponse;
 
 export function createLostFoundHandlers(service: LostFoundService) {
   return {

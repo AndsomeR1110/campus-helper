@@ -36,6 +36,7 @@ export interface LostFoundRepository {
   listMatchCandidates(query: MatchCandidateQuery): Promise<MatchCandidate[]>;
   listPosts(): Promise<LostFoundPost[]>;
   getPost(id: string): Promise<LostFoundPost | null>;
+  getPostByImageUrl(imageUrl: string): Promise<LostFoundPost | null>;
   createPost(post: LostFoundPost): Promise<LostFoundPost>;
   /** An active-only update must reject if the post has ended since the caller read it. */
   updatePost(id: string, patch: PostPatch, options?: { activeOnly: true }): Promise<LostFoundPost>;
@@ -43,7 +44,12 @@ export interface LostFoundRepository {
   listClaimsForPost(postId: string): Promise<LostFoundClaim[]>;
   getClaim(id: string): Promise<LostFoundClaim | null>;
   createClaim(claim: LostFoundClaim): Promise<LostFoundClaim>;
-  updateClaim(id: string, patch: ClaimPatch): Promise<LostFoundClaim>;
+  /** A pending-only update must reject if the claim was already decided. */
+  updateClaim(
+    id: string,
+    patch: ClaimPatch,
+    options?: { pendingOnly: true },
+  ): Promise<LostFoundClaim>;
   /** How many claims the author has not answered yet. */
   countPendingClaims(postId: string): Promise<number>;
   /** Claim counts for a batch of posts, so the list page is one query. */

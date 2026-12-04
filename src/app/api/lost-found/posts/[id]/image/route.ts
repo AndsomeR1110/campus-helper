@@ -1,15 +1,24 @@
 import { MAX_IMAGE_BYTES } from "@/features/lost-found";
-import { getLostFoundRuntime } from "@/features/lost-found/server";
-import { ApiError, ok, toErrorResponse } from "@/lib/api";
+import {
+  getCurrentViewer,
+  getLostFoundRuntime,
+  lostFoundErrorResponse,
+} from "@/features/lost-found/server";
+import { ApiError, ok } from "@/lib/api";
 
 type Params = { params: Promise<{ id: string }> };
 
 /**
- * LF-AC-03. The bytes are read here, sniffed in the service and written outside
- * `public/`; the post only stores the URL the GET route below answers.
+ * LF-AC-03. Authenticates before buffering the upload, sniffs the bytes in the
+ * service, and stores the file outside `public/`.
  */
 export async function POST(request: Request, { params }: Params) {
   try {
+    const viewer = await getCurrentViewer();
+    if (!viewer) {
+      throw new ApiError("UNAUTHENTICATED", "Sign in to continue.");
+    }
+
     const { id } = await params;
     const form = await request.formData();
     const photo = form.get("photo");
@@ -24,6 +33,6 @@ export async function POST(request: Request, { params }: Params) {
     const { service } = getLostFoundRuntime();
     return ok(await service.attachImage(id, { name: photo.name, declaredType: photo.type, bytes }));
   } catch (error) {
-    return toErrorResponse(error);
+    return lostFoundErrorResponse(error);
   }
 }

@@ -45,8 +45,19 @@ export async function POST(request: Request) {
   try {
     const user = await getCurrentUser();
     const origin = request.headers.get("origin");
-    if (origin && origin !== new URL(request.url).origin)
-      throw new ApiError("FORBIDDEN", "Untrusted request origin.");
+    if (origin) {
+      let source: URL;
+      try {
+        source = new URL(origin);
+      } catch {
+        throw new ApiError("FORBIDDEN", "Untrusted request origin.");
+      }
+      // Next may construct request.url with its internal listen host behind a reverse proxy.
+      const host = request.headers.get("host") ?? new URL(request.url).host;
+      if (!["http:", "https:"].includes(source.protocol) || source.host !== host) {
+        throw new ApiError("FORBIDDEN", "Untrusted request origin.");
+      }
+    }
     const body = z
       .object({
         snapshot: z.unknown(),

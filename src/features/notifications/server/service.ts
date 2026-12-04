@@ -2,7 +2,7 @@ import "server-only";
 
 import { TERM_START_DATE, getOccurrencesInWeek, type Course } from "@/features/courses";
 import { currentTeachingWeek } from "@/features/schedule/server";
-import { buildReminderNotification, isReminderDue } from "../reminder";
+import { REMINDER_GRACE_MINUTES, buildReminderNotification, isReminderDue } from "../reminder";
 import { dispatchPush } from "./push";
 import type { Notification } from "../types";
 import {
@@ -62,7 +62,9 @@ export interface ReminderScanResult {
  */
 export async function runReminderScan(now: Date): Promise<ReminderScanResult> {
   const courses = await findCoursesWithReminder();
+  const earliestStartMs = now.getTime() - REMINDER_GRACE_MINUTES * 60_000;
   const horizon = new Date(now.getTime() + SCAN_HORIZON_MINUTES * 60_000);
+  const week = currentTeachingWeek(now);
 
   const candidates: Array<{
     userId: string;
@@ -76,13 +78,10 @@ export async function runReminderScan(now: Date): Promise<ReminderScanResult> {
     const course = asCourse(row);
 
     // Two weeks are enough to cover a window that crosses a week boundary.
-    const week = currentTeachingWeek(now);
-
-    // Two weeks are enough to cover a window that crosses a week boundary.
     for (const each of [week, week + 1]) {
       for (const occurrence of getOccurrencesInWeek(course, TERM_START_DATE, each)) {
         const startMs = Date.parse(occurrence.startsAt);
-        if (startMs < now.getTime() || startMs > horizon.getTime()) {
+        if (startMs < earliestStartMs || startMs > horizon.getTime()) {
           continue;
         }
 
@@ -105,14 +104,13 @@ export async function runReminderScan(now: Date): Promise<ReminderScanResult> {
     }
   }
 
-  const created = await insertReminders(candidates);
+  const notifiedUserIds = await insertReminders(candidates);
 
-  // Wake the devices of everyone who just got a reminder (task #30). The push
-  // carries no body; the service worker fetches /api/notifications itself.
-  await dispatchPush(
-    candidates.map((candidate) => candidate.userId),
-    now,
-  );
+  // Wake only the devices of users who actually received a new reminder so
+  // repeated cron runs never spam already-notified devices (task #30).
+  if (notifiedUserIds.length > 0) {
+    await dispatchPush(notifiedUserIds, now);
+  }
 
-  return { scanned: candidates.length, created };
+  return { scanned: candidates.length, created: notifiedUserIds.length };
 }

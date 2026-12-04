@@ -41,12 +41,15 @@ export function RegisterForm() {
     }
     setFieldErrors({});
     setSubmitting(true);
+    const requestBody = JSON.stringify(parsed.data);
+    // Next may retain a hidden route after navigation; do not leave its password input populated.
+    setValues((prev) => ({ ...prev, password: "" }));
 
     try {
       const response = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(parsed.data),
+        body: requestBody,
       });
       const payload = (await response.json()) as
         | { data: unknown }
@@ -62,7 +65,7 @@ export function RegisterForm() {
         return;
       }
 
-      router.replace("/office-hours");
+      router.replace("/home");
       router.refresh();
     } catch {
       setFormError("Network error. Please check your connection and try again.");

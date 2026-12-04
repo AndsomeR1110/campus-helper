@@ -3,21 +3,28 @@ import { ApiError, created, ok, readJson, toErrorResponse } from "@/lib/api";
 import { getCurrentUser } from "@/features/courses/server";
 import {
   deleteSubscription,
+  isValidPushEndpoint,
   readVapidKeys,
   saveSubscription,
 } from "@/features/notifications/server";
 
+const endpointSchema = z
+  .string()
+  .url()
+  .max(2000)
+  .refine(isValidPushEndpoint, "Push endpoint must be a public HTTPS URL.");
+
 const subscribeSchema = z
   .object({
-    endpoint: z.string().url().max(2000),
+    endpoint: endpointSchema,
     p256dh: z.string().min(1).max(255),
     auth: z.string().min(1).max(255),
   })
   .strict();
 
-const unsubscribeSchema = z.object({ endpoint: z.string().url() }).strict();
+const unsubscribeSchema = z.object({ endpoint: endpointSchema }).strict();
 
-/** POST /api/push/subscribe 鈥?register this browser for push (task #30). */
+/** POST /api/push/subscribe — register this browser for push (task #30). */
 export async function POST(request: Request) {
   try {
     const user = await getCurrentUser();
@@ -30,7 +37,7 @@ export async function POST(request: Request) {
   }
 }
 
-/** DELETE /api/push/subscribe 鈥?stop pushing to this browser. */
+/** DELETE /api/push/subscribe — stop pushing to this browser. */
 export async function DELETE(request: Request) {
   try {
     const user = await getCurrentUser();
@@ -43,7 +50,7 @@ export async function DELETE(request: Request) {
   }
 }
 
-/** GET /api/push/subscribe 鈥?the VAPID public key the browser needs. */
+/** GET /api/push/subscribe — the VAPID public key the browser needs. */
 export async function GET() {
   try {
     const keys = readVapidKeys();

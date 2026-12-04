@@ -22,6 +22,10 @@ export interface ImageStorage {
 
 const KEY = /^[A-Za-z0-9_-]{8,64}$/;
 
+export function isValidImageKey(key: string): boolean {
+  return KEY.test(key);
+}
+
 export function createDiskImageStorage(
   dir = process.env.LOST_FOUND_UPLOAD_DIR ?? ".data/lost-found",
 ): ImageStorage {

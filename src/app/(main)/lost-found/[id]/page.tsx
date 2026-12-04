@@ -21,8 +21,10 @@ import { ReportDialog } from "@/features/admin";
 import {
   CATEGORY_LABELS,
   ClaimPanel,
+  LostFoundError,
   PostOwnerActions,
   PossibleMatches,
+  canSubmitClaim,
   formatDisplayName,
   type LostFoundPost,
 } from "@/features/lost-found";
@@ -81,8 +83,11 @@ async function PostDetailBody({ params }: { params: Params }) {
   let detail;
   try {
     detail = await service.getPost(id);
-  } catch {
-    return <Unavailable />;
+  } catch (error) {
+    if (error instanceof LostFoundError && error.code === "NOT_FOUND") {
+      return <Unavailable />;
+    }
+    throw error;
   }
 
   const { post, claims } = detail;
@@ -164,16 +169,16 @@ async function PostDetailBody({ params }: { params: Params }) {
         post={post}
         claims={claims}
         isAuthor={isAuthor}
-        canClaim={!isAuthor && post.status !== "RESOLVED" && post.status !== "CLOSED"}
+        canClaim={canSubmitClaim(post, viewer)}
       />
 
       {isAuthor ? (
         <PostOwnerActions postId={post.id} status={post.status} />
-      ) : (
+      ) : post.status !== "HIDDEN" ? (
         <div className="flex justify-center">
           <ReportDialog postId={post.id} />
         </div>
-      )}
+      ) : null}
     </article>
   );
 }

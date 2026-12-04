@@ -82,3 +82,94 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(cacheFirst(request));
   }
 });
+
+const DEFAULT_NOTIFICATION_HREF = "/notifications";
+
+/** Restricts notification deep links to same-origin paths. */
+function safeNotificationHref(rawHref) {
+  if (typeof rawHref !== "string") return DEFAULT_NOTIFICATION_HREF;
+  const trimmed = rawHref.trim();
+  if (!trimmed || trimmed.startsWith("//")) return DEFAULT_NOTIFICATION_HREF;
+
+  try {
+    const resolved = new URL(trimmed, self.location.origin);
+    if (resolved.origin !== self.location.origin) {
+      return DEFAULT_NOTIFICATION_HREF;
+    }
+    return `${resolved.pathname}${resolved.search}${resolved.hash}`;
+  } catch {
+    return DEFAULT_NOTIFICATION_HREF;
+  }
+}
+
+async function handlePush() {
+  try {
+    const response = await fetch("/api/notifications", {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!response.ok) return;
+
+    const payload = await response.json();
+    const items = payload?.data?.items;
+    if (!Array.isArray(items)) return;
+
+    const unread = items.find((item) => item && !item.readAt);
+    if (!unread || typeof unread.title !== "string") return;
+
+    await self.registration.showNotification(unread.title, {
+      body: typeof unread.body === "string" ? unread.body : "",
+      tag: typeof unread.id === "string" ? unread.id : undefined,
+      icon: "/icons/icon-192.png",
+      data: { href: safeNotificationHref(unread.href) },
+    });
+  } catch {
+    // Ignore transient network or auth failures during background push wakeup.
+  }
+}
+
+self.addEventListener("push", (event) => {
+  event.waitUntil(handlePush());
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+
+  const href = safeNotificationHref(event.notification?.data?.href);
+  const targetUrl = new URL(href, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: "window", includeUncontrolled: true })
+      .then(async (windowClients) => {
+        const sameOrigin = windowClients.filter((client) => {
+          try {
+            return new URL(client.url).origin === self.location.origin;
+          } catch {
+            return false;
+          }
+        });
+
+        const exactMatch = sameOrigin.find((client) => client.url === targetUrl);
+        const existing = exactMatch || sameOrigin[0];
+
+        if (existing) {
+          if ("navigate" in existing && existing.url !== targetUrl) {
+            try {
+              await existing.navigate(targetUrl);
+            } catch {
+              // Fall back to focusing the existing window if navigate is rejected.
+            }
+          }
+          if ("focus" in existing) {
+            return existing.focus();
+          }
+        }
+
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      }),
+  );
+});
